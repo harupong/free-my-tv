@@ -33,8 +33,12 @@ import java.util.concurrent.Executors;
  * you sign in to it on the TV (Plex.java), bring their pictures from your own Plex server and Plex's artwork. The app
  * never opens files (file://) or plain http. Anything else, or a picture that can't be read, shows the app's TV banner
  * instead, and isn't tried again for a while (sooner for the network, which may only be late after the TV starts).
+ * Jellyfin's rows bring theirs from the Jellyfin server in config.properties (Jellyfin.picture), never an address an
+ * app wrote.
  */
 final class WatchArt {
+    /** WatchNext.Item's key prefix for a picture on the Jellyfin server. */
+    private static final String JELLYFIN = "jellyfin:";
     /** The card in the 1920×1080 layout; the pictures are made at this times the UI's scale (setScale). */
     static final int W = 520, H = 292;
     private static final int MAX_BYTES = 8 << 20;
@@ -57,7 +61,8 @@ final class WatchArt {
     private final Map<Bitmap, BitmapShader> shaders = new HashMap<>();   // for the rounded corners, made with the picture
     private final Map<String, Bitmap> cache = new LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
-            if (size() <= 16) return false;   // ~600 KB each at 1080p: the row and a little more
+            // The rows and a little more: 16 at the one row's size (~600 KB each at 1080p), more of the smaller ones.
+            if (size() <= Math.min(28, Math.max(16, 16 * W * H / Math.max(1, pw * ph)))) return false;
             shaders.remove(eldest.getValue());
             return true;
         }
@@ -72,12 +77,13 @@ final class WatchArt {
      * The card's picture, or the app's banner if it has none or it failed; null while loading (in the background;
      * onLoaded runs on the main thread when it's in).
      */
-    Bitmap get(Uri uri, String key, String bannerKey, String pkg) {
-        if (uri != null || key != null && key.startsWith(Plex.PICTURE)) {
-            Bitmap b = fetch(key, uri, pkg);
+    Bitmap get(WatchNext.Item it) {
+        String key = it.pictureKey;
+        if (it.pictureUri != null || it.jellyfinPicture != null || key != null && key.startsWith(Plex.PICTURE)) {
+            Bitmap b = fetch(key, it.pictureUri, it.jellyfinPicture, it.pkg);
             if (b != null || !failedRecently(key)) return b;
         }
-        return fetch(bannerKey, null, pkg);
+        return fetch(it.bannerKey, null, null, it.pkg);
     }
 
     /** The UI's scale (width / 1920): pictures already made at another size are made again. */
@@ -135,7 +141,8 @@ final class WatchArt {
     }
 
     private static boolean fromNetwork(String key) {
-        return key != null && (key.regionMatches(true, 0, "https:", 0, 6) || key.startsWith(Plex.PICTURE));
+        return key != null && (key.regionMatches(true, 0, "https:", 0, 6) || key.startsWith(Plex.PICTURE)
+                || key.startsWith(JELLYFIN));
     }
 
     /** How long a picture that failed waits (the keys of the network's pictures are their addresses, or Plex's). */
@@ -143,7 +150,7 @@ final class WatchArt {
         return fromNetwork(key) ? NET_RETRY_MS : RETRY_MS;
     }
 
-    private Bitmap fetch(String key, Uri uri, String pkg) {
+    private Bitmap fetch(String key, Uri uri, String jellyfin, String pkg) {
         if (closed) return null;
         synchronized (cache) {
             Bitmap b = cache.get(key);
@@ -156,17 +163,17 @@ final class WatchArt {
             if (closed) return;
             Bitmap b = null;
             try {
-                b = uri != null ? load(read(uri)) : key.startsWith(Plex.PICTURE)
-                        ? load(Plex.picture(app, key)) : banner(pkg);
+                b = uri != null ? load(read(uri)) : jellyfin != null ? load(Jellyfin.picture(app, jellyfin, pw))
+                        : key.startsWith(Plex.PICTURE) ? load(Plex.picture(app, key)) : banner(pkg);
             } catch (IOException | RuntimeException | OutOfMemoryError e) {
                 AppLog.w("continue watching picture: " + e.getMessage());
             }
             Integer color = b == null ? null : colorOf(b);
             BitmapShader shader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            // A Plex picture that failed: its banner in the same task, not queued behind the other cards' pictures.
+            // A Plex or Jellyfin picture that failed: its banner in the same task, not queued behind the other cards'.
             String bannerKey = "banner:" + pkg;
             Bitmap banner = null;
-            if (b == null && uri == null && key.startsWith(Plex.PICTURE) && !cached(bannerKey)) {
+            if (b == null && uri == null && (jellyfin != null || key.startsWith(Plex.PICTURE)) && !cached(bannerKey)) {
                 try {
                     banner = banner(pkg);
                 } catch (IOException | RuntimeException | OutOfMemoryError e) {

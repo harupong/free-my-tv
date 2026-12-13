@@ -19,9 +19,9 @@ import java.util.Set;
 /**
  * What you were watching in your apps, from Android TV's own lists (TvContract, needs READ_TV_LISTINGS): the system
  * Watch Next list, where Prime Video, Disney+, HBO Max, Plex and others note what you left half-way, and the home
- * screen channels some apps publish under the name "Continue Watching" instead (Stremio). Newest first, a few per app,
- * so one show doesn't fill the row. Signed in to Plex (Plex.java), what Plex has in progress joins in by when it was
- * last watched, and the Plex Watchlist comes last.
+ * screen channels some apps publish under the name "Continue Watching" instead (Stremio). Newest first, a few per app
+ * so one show doesn't fill the row, then the rest up to MAX when there's room. Signed in to Plex (Plex.java), what
+ * Plex has in progress joins in by when it was last watched, and the Plex Watchlist comes last.
  */
 final class WatchNext {
     private WatchNext() {}
@@ -29,7 +29,7 @@ final class WatchNext {
     static final String PERMISSION = "android.permission.READ_TV_LISTINGS";
     /** Declared by apps that write the TV's lists (apps can also write their own rows and Watch Next without it). */
     private static final String WRITE_EPG = "com.android.providers.tv.permission.WRITE_EPG_DATA";
-    static final int PER_APP = 2, MAX = 12;
+    static final int PER_APP = 2, MAX = 10;
     /** Channel names that mean "continue watching" (apps name their own channel). */
     private static final Set<String> CHANNEL_NAMES = new HashSet<>(java.util.Arrays.asList(
             "continue watching", "seguir viendo", "continuar viendo", "continuar assistindo", "continue assistindo",
@@ -45,6 +45,8 @@ final class WatchNext {
         final String pictureKey, bannerKey;
         /** Read from Plex itself (Plex.java), not from what Plex shares on the TV: its own limit per app. */
         boolean fromPlex;
+        /** A picture on the Jellyfin server (its path there, Jellyfin's rows), which WatchArt asks Jellyfin for. */
+        final String jellyfinPicture;
         private final String picture;
 
         Item(String pkg, String poster, String thumbnail) {
@@ -55,6 +57,17 @@ final class WatchNext {
                     || "android.resource".equalsIgnoreCase(uri.getScheme())
                     || "https".equalsIgnoreCase(uri.getScheme())) ? uri : null;
             pictureKey = pictureUri == null ? null : picture;
+            bannerKey = "banner:" + pkg;
+            jellyfinPicture = null;
+        }
+
+        /** One of Jellyfin's items: `path` is its picture on the server (null: the app's banner). */
+        Item(String pkg, String path, boolean jellyfin) {
+            this.pkg = pkg;
+            picture = path;
+            pictureUri = null;
+            jellyfinPicture = path;
+            pictureKey = path == null ? null : "jellyfin:" + path;
             bannerKey = "banner:" + pkg;
         }
 
@@ -73,6 +86,7 @@ final class WatchNext {
             pictureUri = null;
             pictureKey = image.isEmpty() ? null : Plex.PICTURE + server + "|" + image;
             bannerKey = "banner:" + pkg;
+            jellyfinPicture = null;
         }
 
         /** The picture for a 16:9 card: the thumbnail (usually 16:9) before the poster. */
@@ -140,21 +154,35 @@ final class WatchNext {
             if (off.contains(it.pkg) || hidden.contains(hideKey(it))) i.remove();
         }
         Collections.sort(all, (a, b) -> Long.compare(b.engaged, a.engaged));
-        List<Item> out = new ArrayList<>();
-        Map<String, Integer> perApp = new HashMap<>();
+        // Duplicates out, newest kept.
+        List<Item> unique = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Item it : all) {
-            String key = it.pkg + "|" + (it.intent != null ? it.intent : it.title);
+            if (seen.add(it.pkg + "|" + (it.intent != null ? it.intent : it.title))) unique.add(it);
+        }
+        // First a few per app, so every app gets a place; then the newest of the rest fill what's left.
+        Set<Item> picked = new HashSet<>();
+        Map<String, Integer> perApp = new HashMap<>();
+        for (Item it : unique) {
+            if (picked.size() >= MAX) break;
             int n = perApp.containsKey(it.pkg) ? perApp.get(it.pkg) : 0;
             // Plex's own list is in-progress titles, one per show: more of it than of an app's shared rows.
-            if (n >= (it.fromPlex ? Plex.CONTINUE_MAX : PER_APP) || !seen.add(key)) continue;
+            if (n >= (it.fromPlex ? Plex.CONTINUE_MAX : PER_APP)) continue;
+            perApp.put(it.pkg, n + 1);
+            picked.add(it);
+        }
+        for (Item it : unique) {
+            if (picked.size() >= MAX) break;
+            picked.add(it);
+        }
+        List<Item> out = new ArrayList<>();
+        for (Item it : unique) {
+            if (!picked.contains(it)) continue;
+            it.app = appName(c, it.pkg);
+            out.add(it);
             // By title too, as the watchlist below is checked: a title in progress isn't shown again from the watchlist
             // (also one from the TV's own Plex row, kept while Plex's list is empty).
             if (Plex.PKG.equals(it.pkg)) seen.add(it.pkg + "|" + it.title);
-            perApp.put(it.pkg, n + 1);
-            it.app = appName(c, it.pkg);
-            out.add(it);
-            if (out.size() >= MAX) break;
         }
         // The watchlist after what you're in the middle of, in every app.
         if (!off.contains(Plex.PKG)) {
