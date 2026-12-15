@@ -19,8 +19,6 @@ import java.util.List;
  * intent, so the default home screen is never asked), and the app comes back over it.
  */
 public class RemoteKeyService extends AccessibilityService {
-    /** The last time the home screen was shown: one Home press can report its window more than once. */
-    private long lastHome;
     /** Right after a power-on this service may start after Amazon's launcher is already up: no window change to see. */
     private static final long BOOT_SETTLE = 180_000;
     /** Fire TV: the last key from the remote (uptime), and how long a focus change counts as that key's doing. */
@@ -66,7 +64,9 @@ public class RemoteKeyService extends AccessibilityService {
 
     @Override protected boolean onKeyEvent(KeyEvent event) {
         if (HomeMode.AMAZON) {
-            lastKey = SystemClock.uptimeMillis();
+            int code = event.getKeyCode();
+            if (code != KeyEvent.KEYCODE_POWER && code != KeyEvent.KEYCODE_WAKEUP && code != KeyEvent.KEYCODE_SLEEP)
+                lastKey = SystemClock.uptimeMillis();
             return false;
         }
         return RemoteKeys.onKey(this, event);
@@ -78,22 +78,34 @@ public class RemoteKeyService extends AccessibilityService {
         if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && type != AccessibilityEvent.TYPE_VIEW_FOCUSED) return;
         CharSequence pkg = event.getPackageName();
         if (pkg == null || !"com.amazon.tv.launcher".contentEquals(pkg)) return;
-        long now = SystemClock.uptimeMillis();
-        if (now - lastHome < 1000) return;
         // Home pressed where Amazon's launcher is already in front (its home, or TV Settings, the same window) starts it
         // again with no window change, and on Fire OS 7.7 neither the Home key nor its broadcasts reach an app (#616).
-        // The launcher moves its focus then: a focus change with no key from the remote just before is taken as Home.
+        // The launcher moves its focus then. So a window or focus change with no key from the remote just before is
+        // taken as Home; one right after a key is the person moving around (Back out of a settings page, the arrows).
         // Keys over CEC (the TV's own remote) never reach this service, so they look like none.
-        if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED && now - lastKey < KEY_QUIET) return;
+        if (SystemClock.uptimeMillis() - lastKey < KEY_QUIET) return;
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) burstWindow = true;
+        // One Home reports its window (and focus) more than once, and a second Home can come before the first is done:
+        // the home screen comes up once, after the last of them.
+        handler.removeCallbacks(homeEvent);
+        handler.postDelayed(homeEvent, BURST);
+    }
+
+    /** Fire TV: a burst of launcher events settles this long before the home screen comes up. */
+    private static final long BURST = 150;
+    private boolean burstWindow;
+
+    private final Runnable homeEvent = () -> {
+        boolean window = burstWindow;
+        burstWindow = false;
         // Only now the two small files (the mode, and the hold below): every other app's windows cost nothing.
         if (!HomeMode.fireHome(this)) return;
         // TV Settings is part of Amazon's launcher (the same home window, with navigate_node=l_settings): the app holds
         // the Home button for a moment when it opens it, so the settings are not covered by our home screen at once.
         if (HomeMode.homeHeld(this)) return;
-        lastHome = now;
-        if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED) AppLog.w("Home: Amazon's home took the focus with no key");
+        if (!window) AppLog.w("Home: Amazon's home took the focus with no key");
         showHome();
-    }
+    };
 
     /**
      * Brings Free My TV's own task back to the front. Fire OS stops a background app's activity starts for a few

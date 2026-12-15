@@ -1841,6 +1841,12 @@ final class HomeMode {
 
     private static final String HOME_HOLD = "home-hold";
     private static final long HOLD_MAX = 30_000;
+    /**
+     * How long opening TV Settings from our screens holds the takeover (holdHome): the launcher's window and focus
+     * events for the settings come within a second. Only that moment: Home pressed in the settings must still bring Free
+     * My TV back, and the remote's keys while they are used keep it off anyway (RemoteKeyService).
+     */
+    static final long SETTINGS_HOLD = 2_000;
 
     /**
      * Fire TV: leave Amazon's launcher alone for a moment, so the settings it opens are not covered by our home screen.
