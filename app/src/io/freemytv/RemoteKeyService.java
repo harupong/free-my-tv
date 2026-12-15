@@ -23,14 +23,17 @@ public class RemoteKeyService extends AccessibilityService {
     private long lastHome;
     /** Right after a power-on this service may start after Amazon's launcher is already up: no window change to see. */
     private static final long BOOT_SETTLE = 180_000;
+    /** Fire TV: the last key from the remote (uptime), and how long a focus change counts as that key's doing. */
+    private volatile long lastKey;
+    private static final long KEY_QUIET = 800;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
         if (!HomeMode.AMAZON) return;
-        // No remote button is ours on Fire TV, so the key filter goes: the system never waits for this service on a key
-        // there, and no volume key is filtered (on TCL's Android 11 a filter alone made one press move two steps, #325).
-        if (!RemoteKeys.supported()) {
+        // No remote button is ours on Fire TV, but the filter stays there to note when a key was last pressed (never
+        // taking one): see onAccessibilityEvent.
+        if (!RemoteKeys.supported() && !HomeMode.AMAZON) {
             try {
                 AccessibilityServiceInfo info = getServiceInfo();
                 if (info != null && (info.flags & AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS) != 0) {
@@ -41,6 +44,18 @@ public class RemoteKeyService extends AccessibilityService {
                 AppLog.w("key filter: " + e);
             }
         }
+        // Android keeps the event types the service had before an update until it's turned off and on again: ask for the
+        // launcher's focus changes here too (see onAccessibilityEvent), or an updated TV would never see them.
+        try {
+            AccessibilityServiceInfo info = getServiceInfo();
+            int types = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED | AccessibilityEvent.TYPE_VIEW_FOCUSED;
+            if (info != null && (info.eventTypes & types) != types) {
+                info.eventTypes |= types;
+                setServiceInfo(info);
+            }
+        } catch (RuntimeException e) {
+            AppLog.w("event types: " + e);
+        }
         // At a power-on the launcher can be up before this service, so its window change is never seen: bring the home
         // screen up once, after the TV has settled. Only then: connected later (turned on in the TV's settings, or
         // started again by the system), it waits for the next Home press and never comes up over what's playing.
@@ -50,21 +65,33 @@ public class RemoteKeyService extends AccessibilityService {
     }
 
     @Override protected boolean onKeyEvent(KeyEvent event) {
+        if (HomeMode.AMAZON) {
+            lastKey = SystemClock.uptimeMillis();
+            return false;
+        }
         return RemoteKeys.onKey(this, event);
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (!HomeMode.AMAZON || event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        if (!HomeMode.AMAZON || event == null) return;
+        int type = event.getEventType();
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && type != AccessibilityEvent.TYPE_VIEW_FOCUSED) return;
         CharSequence pkg = event.getPackageName();
         if (pkg == null || !"com.amazon.tv.launcher".contentEquals(pkg)) return;
         long now = SystemClock.uptimeMillis();
         if (now - lastHome < 1000) return;
+        // Home pressed where Amazon's launcher is already in front (its home, or TV Settings, the same window) starts it
+        // again with no window change, and on Fire OS 7.7 neither the Home key nor its broadcasts reach an app (#616).
+        // The launcher moves its focus then: a focus change with no key from the remote just before is taken as Home.
+        // Keys over CEC (the TV's own remote) never reach this service, so they look like none.
+        if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED && now - lastKey < KEY_QUIET) return;
         // Only now the two small files (the mode, and the hold below): every other app's windows cost nothing.
         if (!HomeMode.fireHome(this)) return;
         // TV Settings is part of Amazon's launcher (the same home window, with navigate_node=l_settings): the app holds
         // the Home button for a moment when it opens it, so the settings are not covered by our home screen at once.
         if (HomeMode.homeHeld(this)) return;
         lastHome = now;
+        if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED) AppLog.w("Home: Amazon's home took the focus with no key");
         showHome();
     }
 

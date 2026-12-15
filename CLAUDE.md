@@ -46,8 +46,15 @@ before you do it, and let them do the taps on the TV.
   service on in the TV's *Settings* > *Accessibility* (the Home Screen choice says so while it's off, and a Fire OS
   update can turn it off again), and what needs ADB stays Unavailable (`Capabilities.adb`); where ADB answered once
   (`adbAuthorized`), the switch turns the service on and *Original* also runs its usual steps (the screensaver only
-  if it is ours). No remote button is ours there, so the service drops its key filter when it connects (no key waits
-  on it). TV Settings is the launcher's own window: opening it from our screens holds the takeover for 6 s
+  if it is ours). No remote button is ours there, but the key filter stays (never taking a key) to note when the remote
+  was last pressed: Home where Amazon's launcher is already in front (its home, or TV Settings, the same window) starts
+  it again with no window change, and on Fire OS 7.7 neither the Home key nor a Home broadcast reaches an app (#616), so
+  a focus change in the launcher with no remote key in the 800 ms before counts as Home (asked for again in
+  `onServiceConnected`: Android keeps a service's old event types across an update). Where the launcher's focus is
+  already where Home puts it (Amazon's home just shown, no task of ours after an install), Home moves nothing and only
+  content changes come, as when it's idle: nothing tells, and Free My TV opens from the apps. Keys over CEC (the TV's own
+  remote) never reach the filter: there, TV Settings used for more than the 6 s hold below can be covered.
+  TV Settings is the launcher's own window: opening it from our screens holds the takeover for 6 s
   (`HomeMode.holdHome`).
   `FireHomeActivity` answers HOME there and is off everywhere else (in the manifest; `App.fireHome` turns it on only on
   Fire OS), so no other TV has two home activities (#467).
